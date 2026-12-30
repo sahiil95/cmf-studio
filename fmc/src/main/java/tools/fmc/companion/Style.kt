@@ -139,8 +139,8 @@ private val images = object : LruCache<String, ImageBitmap>(32 shl 20) {
 
 /** The watch's 466×466 round panel. */
 @Composable
-fun FacePreview(url: String?, modifier: Modifier = Modifier, image: ImageBitmap? = null) {
-    val bitmap = rememberImage(url)
+fun FacePreview(url: String?, modifier: Modifier = Modifier, image: ImageBitmap? = null, maxDim: Int = 0) {
+    val bitmap = rememberImage(url, maxDim = maxDim)
     Box(modifier.aspectRatio(1f).clip(CircleShape).background(Color.Black)) {
         (image ?: bitmap)?.let { Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Fit) }
     }
@@ -169,19 +169,30 @@ fun Thumbnail.bitmap(): ImageBitmap? = when (this) {
     }, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
+private fun decodeBitmap(raw: ByteArray, maxDim: Int): ImageBitmap? {
+    if (maxDim <= 0) return BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    var sample = 1
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    while (longest / (sample * 2) >= maxDim) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)?.asImageBitmap()
+}
+
 /** A picture from the web, from disk after the first time; null while loading, on failure or for a format Android can't decode. */
 @Composable
-fun rememberImage(url: String?): ImageBitmap? {
-    // keyed by url: the same call site showing another picture starts over
-    var bitmap by remember(url) { mutableStateOf(url?.let(images::get)) }
+fun rememberImage(url: String?, maxDim: Int = 0): ImageBitmap? {
+    val key = if (url != null && maxDim > 0) "$url#$maxDim" else url
+    var bitmap by remember(key) { mutableStateOf(key?.let(images::get) ?: url?.let(images::get)) }
     val context = LocalContext.current
-    LaunchedEffect(url) {
-        if (bitmap == null && url != null) {
+    LaunchedEffect(key) {
+        if (bitmap == null && url != null && key != null) {
             ImageCache.init(context.cacheDir)
             bitmap = runCatching {
                 val raw = ImageCache.bytes(url)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(raw, 0, raw.size).asImageBitmap() }
-                    .also { images.put(url, it) }
+                withContext(Dispatchers.Default) { decodeBitmap(raw, maxDim) }
+                    ?.also { images.put(key, it) }
             }.getOrNull()
         }
     }

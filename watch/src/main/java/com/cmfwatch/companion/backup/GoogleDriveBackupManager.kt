@@ -423,15 +423,15 @@ class GoogleDriveBackupManager private constructor(context: Context) {
             when (e.statusCode) {
                 CommonStatusCodes.CANCELED ->
                     DriveAuthOutcome.Error("Sign-in cancelled.", needsOAuthSetup = false)
-                CommonStatusCodes.DEVELOPER_ERROR, 10, 12500 ->
+                CommonStatusCodes.DEVELOPER_ERROR, 8, 10, 17, 12500 ->
                     DriveAuthOutcome.Error(
-                        "Google Drive OAuth client isn't configured yet for this app's signing SHA-1.",
+                        "Google Drive OAuth isn't registered for this app's package & SHA-1 yet (code ${e.statusCode}). Use Export/Import JSON below, or add the Android OAuth client shown below.",
                         needsOAuthSetup = true
                     )
                 else ->
                     DriveAuthOutcome.Error(
-                        "Google sign-in failed (code ${e.statusCode}). Make sure Google Drive API & OAuth client are configured in Google Cloud Console.",
-                        needsOAuthSetup = e.statusCode in setOf(8, 10, 17, 12500)
+                        "Google sign-in failed (code ${e.statusCode}). Check Google Play Services & network connection.",
+                        needsOAuthSetup = false
                     )
             }
         } catch (e: Exception) {
@@ -452,11 +452,16 @@ class GoogleDriveBackupManager private constructor(context: Context) {
             }
         } catch (e: ApiException) {
             Log.w(TAG, "Resolution failed status=${e.statusCode}: ${e.message}")
-            DriveAuthOutcome.Error(
-                if (e.statusCode == CommonStatusCodes.CANCELED) "Sign-in cancelled."
-                else "Couldn't complete Google sign-in (code ${e.statusCode}).",
-                needsOAuthSetup = e.statusCode == CommonStatusCodes.DEVELOPER_ERROR
+            val oauthMissing = e.statusCode in setOf(
+                CommonStatusCodes.DEVELOPER_ERROR,
+                8, 10, 17, 12500
             )
+            val msg = when {
+                e.statusCode == CommonStatusCodes.CANCELED -> "Sign-in cancelled."
+                oauthMissing -> "Google Drive sign-in needs an Android OAuth Client ID registered for this app's package & SHA-1 (code ${e.statusCode}). You can use Export/Import JSON below anytime."
+                else -> "Couldn't complete Google sign-in (code ${e.statusCode})."
+            }
+            DriveAuthOutcome.Error(msg, needsOAuthSetup = oauthMissing)
         } catch (e: Exception) {
             DriveAuthOutcome.Error("Sign-in failed: ${e.message ?: "Unknown error"}", needsOAuthSetup = false)
         }

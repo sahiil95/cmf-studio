@@ -1,15 +1,16 @@
 package tools.fmc.companion
 
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 const val FMC = "https://fmc.tools"
@@ -20,57 +21,75 @@ class ServerError(val status: Int, message: String) : Exception(message)
 fun serverError(status: Int, body: String) =
     ServerError(status, runCatching { JSONObject(body).getString("message") }.getOrNull() ?: str(R.string.request_failed, status))
 
+/** Shared HTTP/2 + keep-alive pool so 40 watch-face thumbnails multiplex over one warm TLS connection. */
+private val fmcPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
+private val fmcDispatcher = Dispatcher().apply {
+    maxRequests = 48
+    maxRequestsPerHost = 16
+}
+private val fmcClient = OkHttpClient.Builder()
+    .connectionPool(fmcPool)
+    .dispatcher(fmcDispatcher)
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(25, TimeUnit.SECONDS)
+    .followRedirects(true)
+    .build()
+
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
 /** One request to fmc.tools; the body as text. A non-2xx reply throws with PocketBase's own message. */
 suspend fun http(method: String, url: String, json: JSONObject? = null, token: String? = null): String =
     withContext(Dispatchers.IO) {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = method
-            c.connectTimeout = 15_000
-            c.readTimeout = 30_000
-            token?.let { c.setRequestProperty("Authorization", it) }
-            if (json != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(json.toString().toByteArray()) }
-            }
-            val status = c.responseCode
-            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.use { String(it.readBytes()) } ?: ""
-            if (status !in 200..299) throw serverError(status, body)
-            body
-        } finally {
-            c.disconnect()
+        val body = json?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
+        val req = Request.Builder()
+            .url(url)
+            .apply { token?.let { header("Authorization", it) } }
+            .method(method, body ?: if (method == "POST" || method == "PUT" || method == "PATCH") ByteArray(0).toRequestBody(JSON_MEDIA_TYPE) else null)
+            .build()
+        fmcClient.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw serverError(r.code, text)
+            text
         }
     }
 
 /** `first`: only that many bytes from the start (a Range request; a server that ignores it sends the whole file). */
 /** [progress]: 0…1 and the size in bytes, at most once a percent, once the server sent the size. */
-suspend fun download(url: String, first: Int? = null, progress: ((Double, Long) -> Unit)? = null): ByteArray = withContext(Dispatchers.IO) {
-    val c = URL(url).openConnection() as HttpURLConnection
-    try {
-        first?.let { c.setRequestProperty("Range", "bytes=0-${it - 1}") }
-        if (c.responseCode !in 200..299) throw ServerError(c.responseCode, str(R.string.download_failed, c.responseCode))
-        val total = c.contentLengthLong
-        if (progress == null || total <= 0) return@withContext c.inputStream.use { it.readBytes() }
-        val out = java.io.ByteArrayOutputStream(total.toInt())
-        val buf = ByteArray(64 shl 10)
-        var last = -1
-        c.inputStream.use { input ->
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                val fraction = out.size().toDouble() / total
-                if ((fraction * 100).toInt() != last) { last = (fraction * 100).toInt(); progress(fraction, total) }
+suspend fun download(url: String, first: Int? = null, progress: ((Double, Long) -> Unit)? = null): ByteArray =
+    withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .apply { first?.let { header("Range", "bytes=0-${it - 1}") } }
+            .build()
+        fmcClient.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw ServerError(r.code, str(R.string.download_failed, r.code))
+            val body = r.body ?: return@withContext ByteArray(0)
+            val total = body.contentLength()
+            if (progress == null || total <= 0) return@withContext body.bytes()
+            val out = java.io.ByteArrayOutputStream(total.toInt())
+            val buf = ByteArray(64 shl 10)
+            var last = -1
+            body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    val fraction = out.size().toDouble() / total
+                    if ((fraction * 100).toInt() != last) {
+                        last = (fraction * 100).toInt()
+                        progress(fraction, total)
+                    }
+                }
             }
+            out.toByteArray()
         }
-        out.toByteArray()
-    } finally {
-        c.disconnect()
     }
-}
 
-private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+private val client = OkHttpClient.Builder()
+    .connectionPool(fmcPool)
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .build()
 
 /**
  * A request for the miniapp services (and the weather): (status, body), any status. OkHttp, since HttpURLConnection

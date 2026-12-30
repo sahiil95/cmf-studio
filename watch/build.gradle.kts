@@ -13,8 +13,8 @@ android {
         consumerProguardFiles("consumer-rules.pro")
         buildConfigField("int", "CI_BUILD_NUMBER", "0")
         buildConfigField("String", "GITHUB_REPO", "\"sahiil95/cmf-studio\"")
-        buildConfigField("String", "VERSION_NAME", "\"0.1.0\"")
-        buildConfigField("int", "VERSION_CODE", "1")
+        buildConfigField("String", "VERSION_NAME", "\"0.2.0\"")
+        buildConfigField("int", "VERSION_CODE", "2")
     }
 
     compileOptions {

@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -26,14 +26,14 @@ jobs:
         with:
           packages: "platforms;android-36 build-tools;35.0.0"
 
-      - name: Run unit tests & build debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Run unit tests & build R8-optimized release APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleRelease -x produceReleaseComposeMapping -x mergeReleaseComposeMapping
 
-      - name: Upload debug APK artifact
+      - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cmf-studio-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: cmf-studio-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
 
       - name: Publish GitHub Release on tags
@@ -42,4 +42,4 @@ jobs:
         with:
           prerelease: true
           generate_release_notes: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: app/build/outputs/apk/release/app-release.apk

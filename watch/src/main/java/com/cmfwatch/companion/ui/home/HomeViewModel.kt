@@ -15,6 +15,8 @@ import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.storage.HealthSnapshotStore
 import com.cmfwatch.companion.storage.LocalTelemetryStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +50,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application
     private val snapshotStore = HealthSnapshotStore(application)
-    private val store = LocalTelemetryStore.getInstance(application)
+    private val store: LocalTelemetryStore by lazy { LocalTelemetryStore.getInstance(application) }
     private val ble = CmfBleManager.getInstance(application)
 
     private val _uiState = MutableStateFlow(initialState())
@@ -245,11 +247,87 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshFromStore() {
-        refreshHeartRate()
-        refreshActivity()
-        refreshSleep()
-        refreshWorkouts()
-        refreshVitals()
+        val loaded = withContext(Dispatchers.Default) {
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            coroutineScope {
+                val hrDef = async {
+                    val all = store.getHeartRateSamples()
+                    all to all.filter { it.timestamp.isToday() }
+                }
+                val actDef = async {
+                    val all = com.cmfwatch.companion.domain.algorithms.StepAggregation.toDeltas(store.getStepIntervals(), zone)
+                    val todaySteps = all.filter { it.timestamp.isToday() }
+                    ActivityTotals(
+                        all = all,
+                        today = todaySteps,
+                        steps = todaySteps.sumOf { it.steps },
+                        km = todaySteps.sumOf { it.distanceMeters.toDouble() }.toFloat() / 1000f,
+                        kcal = todaySteps.sumOf { it.caloriesKcal.toDouble() }.roundToInt(),
+                        stand = store.computeStandHoursToday()
+                    )
+                }
+                val sleepDef = async {
+                    val all = store.getSleepSessions()
+                    Triple(
+                        all,
+                        SleepAnalytics.sessionForWakeDate(all, today, zone),
+                        SleepAnalytics.totalSleepMinutesForWakeDate(all, today, zone)
+                    )
+                }
+                val workoutsDef = async {
+                    val w = store.getSavedWorkouts()
+                    val g = store.getGpsPoints()
+                    val vitality = store.getVitalityDays()
+                    val ov = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+                        workouts = w,
+                        vitalityDays = vitality
+                    )
+                    WorkoutRefreshResult(w, g, vitality, ov)
+                }
+                val vitalsDef = async {
+                    store.getSpO2Samples() to store.getStressSamples()
+                }
+                val hr = hrDef.await()
+                val act = actDef.await()
+                val sl = sleepDef.await()
+                val wk = workoutsDef.await()
+                val vt = vitalsDef.await()
+                Triple(hr to act, sl to wk, vt)
+            }
+        }
+        val (hr, act) = loaded.first
+        val (sl, wk) = loaded.second
+        val (spo2, stress) = loaded.third
+        _uiState.update {
+            it.copy(
+                hrSamplesAll = hr.first,
+                hrSamplesToday = hr.second,
+                latestHeartRate = hr.second.maxByOrNull { s -> s.timestamp }?.bpm,
+                stepIntervalsAll = act.all,
+                stepIntervalsToday = act.today,
+                todaySteps = act.steps.takeIf { _ -> act.today.isNotEmpty() },
+                todayDistanceKm = act.km.takeIf { _ -> act.today.isNotEmpty() },
+                todayCaloriesKcal = act.kcal.takeIf { _ -> act.today.isNotEmpty() },
+                activeStandHours = act.stand,
+                sleepSessionsAll = sl.first,
+                latestSleepSession = sl.second,
+                lastSleepMinutes = sl.third,
+                workoutsAll = wk.workouts,
+                workoutsToday = wk.workouts.filter { w -> w.startTime.isToday() },
+                gpsPointsAll = wk.gpsPoints,
+                watchVitalityDays = wk.vitalityDays,
+                fitnessOverview = wk.fitnessOverview,
+                spo2All = spo2,
+                stressAll = stress,
+                latestSpO2 = spo2.lastOrNull { s -> s.timestamp.isToday() }?.percentage,
+                latestStressScore = stress.lastOrNull { s -> s.timestamp.isToday() }?.score
+            )
+        }
+        persistSnapshot()
+        withContext(Dispatchers.Default) {
+            com.cmfwatch.companion.features.HeartSosManager.evaluateLatestSync(app)
+        }
     }
 
     private suspend fun refreshVitals() {
@@ -446,7 +524,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun unpairWatch() {
         runCatching { CmfBleService.stop(app) }
         ble.unpair()
-        store.clearAll()
+        viewModelScope.launch(Dispatchers.IO) { store.clearAll() }
         com.cmfwatch.companion.features.WatchSettingsStore.getInstance(app).clear()
         _uiState.value = DashboardSummary(
             latestHeartRate = null,

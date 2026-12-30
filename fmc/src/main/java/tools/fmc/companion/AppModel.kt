@@ -74,7 +74,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         page = 0
         catalogEnd = false
         catalogError = null
-        faces = q.cacheName?.let { cached(it) }?.let { runCatching { Catalog.parse(it) }.getOrNull() } ?: emptyList()
+        faces = q.cacheName?.let { name ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                cached(name)?.let { runCatching { Catalog.parse(it) }.getOrNull() }
+            }
+        } ?: emptyList()
         faces.forEach(::remember)
         loadPage()
     }
@@ -117,6 +121,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             catalogEnd = items.size < CatalogQuery.PER_PAGE
             catalogError = null
             items.forEach(::remember)
+            if (next == 1) {
+                ImageCache.init(getApplication<Application>().cacheDir)
+                items.take(16).forEach { face ->
+                    face.thumbURL?.let { url ->
+                        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { ImageCache.bytes(url) }
+                        }
+                    }
+                }
+            }
             if (hasLikesCount == false) runCatching { Catalog.countLikes(items) }.onSuccess { counts = counts + it }
         } catch (e: Exception) {
             if (gen == generation && e !is kotlinx.coroutines.CancellationException) catalogError = e.message ?: str(R.string.catalog_load_failed)

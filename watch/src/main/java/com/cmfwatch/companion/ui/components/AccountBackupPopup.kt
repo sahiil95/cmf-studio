@@ -443,15 +443,30 @@ fun AccountBackupPopup(
                     .clip(RoundedCornerShape(14.dp))
                     .background(CmfPrimaryContainer.copy(alpha = 0.08f))
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("Google Cloud OAuth Setup", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = CmfPrimary)
                 Text(
-                    "Enable Drive API + add Android OAuth 2.0 Client ID for package ${context.packageName} with SHA-1:",
+                    "Enable Google Drive API and add an Android OAuth 2.0 Client ID with:",
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Package Name", context.packageName))
+                            Toast.makeText(context, "Package name copied", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(vertical = 2.dp)
+                ) {
+                    Text(context.packageName, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = CmfOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Outlined.ContentCopy, null, tint = CmfPrimary, modifier = Modifier.size(14.dp))
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -467,6 +482,12 @@ fun AccountBackupPopup(
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Outlined.ContentCopy, null, tint = CmfPrimary, modifier = Modifier.size(14.dp))
                 }
+                Text(
+                    "Or skip Google setup completely and use Export / Import JSON below for offline backups.",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.sp,
+                    color = CmfOnSurfaceVariant
+                )
             }
         }
 

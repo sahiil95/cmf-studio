@@ -2,19 +2,21 @@ package tools.fmc.companion
 
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * Pictures from the web on disk, under cacheDir/images: a file per URL, the least recently used ones dropped past
- * [MAX] bytes. fmc.tools sends previews with max-age 30 days and a file name that changes with the file, so a
- * picture once downloaded is good for as long as it stays here. iOS: URLCache.shared sized at launch.
+ * [MAX] bytes. Includes in-flight request deduplication and skips per-write directory scans until past [MAX].
  */
 object ImageCache {
     const val MAX = 150L shl 20
-    private var dir: File? = null
+    @Volatile private var dir: File? = null
     /** Bytes on disk as last added up; null until the first put. */
     private var total: Long? = null
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ByteArray>>()
 
     fun init(cacheDir: File) {
         if (dir == null) dir = File(cacheDir, "images")
@@ -24,13 +26,26 @@ object ImageCache {
         File(d, MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) })
     }
 
-    /** The bytes saved for [url], else downloaded and saved. */
+    /** The bytes saved for [url], else downloaded once (shared across concurrent callers) and saved. */
     suspend fun bytes(url: String): ByteArray = withContext(Dispatchers.IO) {
         val f = file(url)
         if (f != null && f.isFile) {
-            runCatching { f.readBytes().also { f.setLastModified(System.currentTimeMillis()) } }.getOrNull()?.let { return@withContext it }
+            runCatching { f.readBytes() }.getOrNull()?.let { return@withContext it }
         }
-        download(url).also { raw -> if (f != null) put(f, raw) }
+        val mine = CompletableDeferred<ByteArray>()
+        val existing = inFlight.putIfAbsent(url, mine)
+        if (existing != null) return@withContext existing.await()
+        try {
+            val raw = download(url)
+            if (f != null) put(f, raw)
+            mine.complete(raw)
+            raw
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(url, mine)
+        }
     }
 
     @Synchronized private fun put(f: File, raw: ByteArray) {
@@ -40,8 +55,13 @@ object ImageCache {
             tmp.writeBytes(raw)
             tmp.renameTo(f)
         }
+        val current = total
+        if (current != null && current + raw.size <= MAX) {
+            total = current + raw.size
+            return
+        }
         val files = f.parentFile?.listFiles()?.filter { it.isFile } ?: return
-        val sum = total?.plus(raw.size) ?: files.sumOf { it.length() }
+        val sum = files.sumOf { it.length() }
         total = sum
         if (sum <= MAX) return
         val entries = files.map { it.length() to it.lastModified() }

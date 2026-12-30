@@ -17,10 +17,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,16 +46,20 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import com.cmfwatch.companion.ble.CmfBleManager
 import com.cmfwatch.companion.ble.CmfBleService
 import com.cmfwatch.companion.domain.models.CmfSport
@@ -87,12 +87,17 @@ import tools.fmc.companion.RpcService
 class StudioMainActivity : ComponentActivity() {
 
     private val watchViewModel: HomeViewModel by viewModels()
-    private val fmcModel: AppModel by viewModels()
     private val fmcNav = Nav()
+    private var fmcModelInstance: AppModel? = null
+
+    /** Lazy init avoids Keystore load & FMC network checks until the user opens FMC or Studio Hub. */
+    private fun ensureFmcModel(): AppModel =
+        fmcModelInstance ?: ViewModelProvider(this)[AppModel::class.java].also { fmcModelInstance = it }
 
     private val hasPermissions = mutableStateOf(false)
     private val widgetLaunchTarget = mutableStateOf<String?>(null)
     private val activeRealm = mutableStateOf(StudioRealm.WATCH)
+    private val fmcVisited = mutableStateOf(false)
     private var pendingWorkoutStart: Pair<CmfSport, (Boolean) -> Unit>? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -134,7 +139,10 @@ class StudioMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         refreshPermissionState()
         if (savedInstanceState == null) handleIncomingIntent(intent)
-        if (fmcModel.services) RpcService.start(this)
+        // Check SharedPreferences directly instead of eagerly spinning up AppModel / AndroidKeyStore.
+        if (getSharedPreferences("app", MODE_PRIVATE).getBoolean("services", false)) {
+            RpcService.start(this)
+        }
 
         val actions = AppActions(
             onGrantPermissions = ::requestPermissions,
@@ -173,13 +181,19 @@ class StudioMainActivity : ComponentActivity() {
 
         AppThemeManager.currentMode(this)
         setContent {
+            val bleManager = remember(this) { CmfBleManager.getInstance(this) }
             val mode by StudioConnectionHub.mode.collectAsState()
-            val transferBusy by CmfBleManager.getInstance(this).faceTransferBusy.collectAsState()
+            val transferBusy by bleManager.faceTransferBusy.collectAsState()
             val summary by watchViewModel.uiState.collectAsState()
             val permissionsGranted by hasPermissions
             val widgetTarget by widgetLaunchTarget
             val realm by activeRealm
+            val isFmcMounted by fmcVisited
             var showHubSheet by rememberSaveable { mutableStateOf(false) }
+
+            val savedMac = remember(showHubSheet, summary.isPairedWithWatch) {
+                runCatching { bleManager.getSavedDeviceMac() }.getOrNull()
+            }
 
             val themeMode by AppThemeManager.mode.collectAsState()
             val darkTheme = isCmfDarkTheme(themeMode)
@@ -205,8 +219,14 @@ class StudioMainActivity : ComponentActivity() {
                     mode = mode,
                     isWatchReady = summary.connectionState.isReady(),
                     batteryPercent = summary.deviceBatteryLevel,
-                    onSelectRealm = { activeRealm.value = it },
-                    onOpenHub = { showHubSheet = true },
+                    onSelectRealm = { next ->
+                        if (next == StudioRealm.FMC) fmcVisited.value = true
+                        activeRealm.value = next
+                    },
+                    onOpenHub = {
+                        fmcVisited.value = true
+                        showHubSheet = true
+                    },
                 )
 
                 if (mode == ConnectionMode.SIDE_BY_SIDE && realm == StudioRealm.WATCH) {
@@ -221,7 +241,10 @@ class StudioMainActivity : ComponentActivity() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showHubSheet = true }
+                                .clickable {
+                                    fmcVisited.value = true
+                                    showHubSheet = true
+                                }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -243,32 +266,45 @@ class StudioMainActivity : ComponentActivity() {
                     }
                 }
 
+                // Keep both realms mounted once visited so Watch <-> FMC switching is instant with zero reload.
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .consumeWindowInsets(WindowInsets.statusBars)
                 ) {
-                    AnimatedContent(
-                        targetState = realm,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "studio_realm",
-                    ) { current ->
-                        when (current) {
-                            StudioRealm.WATCH -> CmfWatchTheme(themeMode = themeMode) {
-                                Surface(modifier = Modifier.fillMaxSize(), color = CmfBackground) {
-                                    AppNavigationShell(
-                                        summary = summary,
-                                        hasPermissions = permissionsGranted,
-                                        actions = actions,
-                                        widgetLaunchTarget = widgetTarget,
-                                        onConsumeWidgetLaunchTarget = { widgetLaunchTarget.value = null },
-                                        suppressPairingOverlay = mode == ConnectionMode.SIDE_BY_SIDE,
-                                    )
-                                }
+                    val watchActive = realm == StudioRealm.WATCH
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (watchActive) 1f else 0f)
+                            .graphicsLayer { alpha = if (watchActive) 1f else 0f }
+                    ) {
+                        CmfWatchTheme(themeMode = themeMode) {
+                            Surface(modifier = Modifier.fillMaxSize(), color = CmfBackground) {
+                                AppNavigationShell(
+                                    summary = summary,
+                                    hasPermissions = permissionsGranted,
+                                    actions = actions,
+                                    widgetLaunchTarget = widgetTarget,
+                                    onConsumeWidgetLaunchTarget = { widgetLaunchTarget.value = null },
+                                    suppressPairingOverlay = mode == ConnectionMode.SIDE_BY_SIDE,
+                                )
                             }
-                            StudioRealm.FMC -> FmcTheme {
-                                App(fmcModel, fmcNav)
+                        }
+                    }
+
+                    if (isFmcMounted) {
+                        val fmcActive = realm == StudioRealm.FMC
+                        val model = remember { ensureFmcModel() }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (fmcActive) 1f else 0f)
+                                .graphicsLayer { alpha = if (fmcActive) 1f else 0f }
+                        ) {
+                            FmcTheme {
+                                App(model, fmcNav)
                             }
                         }
                     }
@@ -276,11 +312,12 @@ class StudioMainActivity : ComponentActivity() {
             }
 
             if (showHubSheet) {
+                val model = remember { ensureFmcModel() }
                 StudioHubSheet(
                     mode = mode,
                     summary = summary,
-                    savedMac = runCatching { CmfBleManager.getInstance(this).getSavedDeviceMac() }.getOrNull(),
-                    fmcModel = fmcModel,
+                    savedMac = savedMac,
+                    fmcModel = model,
                     transferBusy = transferBusy,
                     onSelectMode = { applyConnectionMode(it) },
                     onSyncWatch = { watchViewModel.triggerSync() },
@@ -294,13 +331,15 @@ class StudioMainActivity : ComponentActivity() {
                         }
                     },
                     onScanQr = ::scanPairingQr,
-                    onCheckFmc = { fmcModel.check() },
+                    onCheckFmc = { model.check() },
                     onOpenFmcApps = {
+                        fmcVisited.value = true
                         activeRealm.value = StudioRealm.FMC
                         fmcNav.root()
                         fmcNav.tab = 2
                     },
                     onOpenFmcWatch = {
+                        fmcVisited.value = true
                         activeRealm.value = StudioRealm.FMC
                         fmcNav.root()
                         fmcNav.tab = 1
@@ -346,6 +385,7 @@ class StudioMainActivity : ComponentActivity() {
             watchViewModel.setAppInForeground(false)
             watchViewModel.disconnect()
             runCatching { CmfBleService.stop(this) }
+            fmcVisited.value = true
             activeRealm.value = StudioRealm.FMC
             Toast.makeText(this, "Side-by-Side active — Direct BLE paused for Nothing X.", Toast.LENGTH_SHORT).show()
         } else {
@@ -363,12 +403,14 @@ class StudioMainActivity : ComponentActivity() {
             activeRealm.value = StudioRealm.WATCH
         }
         intent.dataString?.let(FaceLink::watchface)?.let { faceId ->
+            fmcVisited.value = true
             activeRealm.value = StudioRealm.FMC
             fmcNav.tab = 0
             fmcNav.signingIn = false
             fmcNav.face = faceId
         }
         if (intent.getBooleanExtra("apps", false)) {
+            fmcVisited.value = true
             activeRealm.value = StudioRealm.FMC
             fmcNav.root()
             fmcNav.tab = 2
@@ -483,7 +525,6 @@ private fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Compact brand indicator
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -515,7 +556,6 @@ private fun StudioTopBar(
 
             Spacer(Modifier.weight(1f))
 
-            // Unified Watch | FMC segmented pill switcher
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = StudioColors.Card,
@@ -545,7 +585,6 @@ private fun StudioTopBar(
 
             Spacer(Modifier.weight(1f))
 
-            // Mode & Hub pill
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = StudioColors.Card,

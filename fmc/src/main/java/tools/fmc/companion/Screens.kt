@@ -363,7 +363,7 @@ fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
 fun FaceCard(model: AppModel, face: Watchface, open: () -> Unit) =
     Surface(Modifier.clickable(onClick = open), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FacePreview(face.thumbURL, Modifier.fillMaxWidth().padding(bottom = 2.dp))
+            FacePreview(face.thumbURL, Modifier.fillMaxWidth().padding(bottom = 2.dp), maxDim = 360)
             Text(face.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!face.published) Text(stringResource(R.string.draft), style = MaterialTheme.typography.bodySmall, color = Fmc.secondary)
             else face.author?.let { author ->
@@ -452,7 +452,7 @@ fun compact(n: Int): String = when {
 @Composable
 fun DialPicture(model: AppModel, slot: DialSlot, modifier: Modifier = Modifier) {
     val url = model.dials[slot.id]?.thumbURL ?: slot.preview
-    if (url != null) FacePreview(url, modifier)
+    if (url != null) FacePreview(url, modifier, maxDim = 256)
     // no picture anywhere for stock and Nothing X faces: the watch's place for it
     else FaceLetter("${slot.index + 1}", modifier)
 }
