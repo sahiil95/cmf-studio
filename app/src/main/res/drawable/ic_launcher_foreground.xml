@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer segmented CMF watch ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF4B14"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:pathData="M54,26 A28,28 0 1,1 28.5,65.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F4F4F5"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M29.5,41.5 A28,28 0 0,1 46,27.2" />
+    <!-- Inner dot-matrix watch core (Nothing/CMF aesthetic) -->
+    <path android:fillColor="#F4F4F5" android:pathData="M46,46m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#F4F4F5" android:pathData="M54,46m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#FF4B14" android:pathData="M62,46m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#F4F4F5" android:pathData="M46,54m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#FF4B14" android:pathData="M54,54m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0" />
+    <path android:fillColor="#F4F4F5" android:pathData="M62,54m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#FF4B14" android:pathData="M46,62m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#F4F4F5" android:pathData="M54,62m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <path android:fillColor="#F4F4F5" android:pathData="M62,62m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <!-- Crown tick -->
+    <path
+        android:fillColor="#FF4B14"
+        android:pathData="M82,49h4a2,2 0 0,1 2,2v6a2,2 0 0,1 -2,2h-4z" />
+</vector>
