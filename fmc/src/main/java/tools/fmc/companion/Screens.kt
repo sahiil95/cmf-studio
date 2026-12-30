@@ -808,6 +808,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     var deleting by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val hasDirectFaces = remember(model.facesRead, model.phase) { syncDirectFacesToPrefs(context) }
     Column {
         Bar("FMC Companion")
         LazyColumn {
@@ -838,30 +839,35 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
             // figOS has faces of its own: the same row, from its console
             val loader = model.loader
             if (model.runsFigos && loader != null && !loader.figosFaces.isNullOrEmpty()) item { FigosFacesOnWatch(model, loader) }
-            // faces and firmware are the watch's: only while it is connected; figOS shows none of the stock's
-            if (model.phase is Phase.Checked && !model.runsFigos) item {
+            // faces and firmware are the watch's: show immediately if Direct mode already synced them or FMC checked
+            if ((model.phase is Phase.Checked || hasDirectFaces) && !model.runsFigos) item {
                 var reading by remember { mutableStateOf(false) }
                 var readError by remember { mutableStateOf<String?>(null) }
+                var needsBind by remember { mutableStateOf(false) }
                 suspend fun read(bind: Boolean, retry: Boolean = true) {
                     reading = true
+                    needsBind = false
                     readError = try {
                         readFacesOnWatch(context, model.store, bind); null
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        // right after a connect or Bluetooth coming back the watch can be slow to answer: once more
                         if (!bind && retry && e is WireError.Timeout) return read(false, retry = false)
                         if (!bind) DevLog.log(context, "faces: ${if (e is UploadError.AuthFailed) "the saved stock key was refused" else e.toString()}")
-                        if (!bind && (e is UploadError.AuthFailed || e is WireError.Timeout)) null // the list stays as last read
+                        if (!bind && e is UploadError.AuthFailed) {
+                            needsBind = true
+                            null
+                        } else if (!bind && e is WireError.Timeout) null
                         else str(R.string.faces_read_failed, e.message.toString())
                     }
                     reading = false
                     model.facesRead++
                 }
-                // right after each connect, with the saved key only: a bind takes the watch from Nothing X
-                LaunchedEffect(model.phase) { if (model.phase is Phase.Checked) read(bind = false) }
+                LaunchedEffect(model.phase) {
+                    if (syncDirectFacesToPrefs(context)) model.facesRead++
+                    if (model.phase is Phase.Checked) read(bind = false)
+                }
                 var busy by remember { mutableStateOf(false) }
                 var deleting by remember { mutableStateOf<DialSlot?>(null) }
-                // a change to the list on the watch, then the list again
                 fun change(op: suspend () -> Unit) = scope.launch {
                     busy = true
                     readError = try { op(); null } catch (e: Exception) {
@@ -878,15 +884,19 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
                 LaunchedEffect(on.faces.map { it.id }) { model.resolveDials(on.faces.map { it.id }) }
                 Section(on.count?.let { stringResource(R.string.watch_faces_count, it) } ?: stringResource(R.string.watch_faces)) {
                     val faces = on.faces
-                    // as Nothing X and fmc.tools show them: the round previews in the watch's own order. An FMC face,
-                    // from here or fmc.tools, is dialId(record id) and has its catalog preview.
                     if (faces.isNotEmpty()) FaceRow(faces, { it.index }) { slot ->
                         FaceMenu(busy, { change { activateFace(context, model.store, slot.id) } }, { deleting = slot }) {
                             DialTile(model, slot, it, active = slot.id == on.active)
                         }
                     }
                     if (reading) Text(stringResource(R.string.reading_watch), color = Fmc.secondary)
-                    else if (faces.isEmpty()) Text(stringResource(R.string.connect_to_see_faces), color = Fmc.secondary)
+                    else if (faces.isEmpty()) {
+                        Text(stringResource(R.string.connect_to_see_faces), color = Fmc.secondary)
+                        if (needsBind || model.phase is Phase.Checked) {
+                            Spacer(Modifier.height(8.dp))
+                            PrimaryButton("Read faces from watch") { scope.launch { read(bind = true) } }
+                        }
+                    }
                     readError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             }

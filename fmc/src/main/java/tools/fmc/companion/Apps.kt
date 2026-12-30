@@ -172,6 +172,7 @@ class WatchApp(val name: String, val header: PackageHeader? = null, val slot: In
 
         /** Every app in the FMC store, the ones on the watch with their version and slot, then the installed and asked ones the store doesn't list. */
         fun store(loader: LoaderState?, grants: Grants): List<WatchApp> {
+            directWatchNameProvider?.invoke()?.let { lastWatchDevice = tools.fmc.companion.wire.watchDevice(it) }
             val on = all(loader, grants).filter { it.slot != null }
             return StoreApps.all.filter { l ->
                 // a figOS watch takes figOS apps only, and only it takes them; the store's apps for another watch only
@@ -235,6 +236,10 @@ object StoreApps {
     val all get() = byKey.values.distinct().sortedBy { it.name.lowercase() }
     var loaded by mutableStateOf(false)
         private set
+    var loading by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
 
     fun listing(pkg: String) = byKey[pkg.lowercase()]
     fun latest(pkg: String) = listing(pkg)?.let { headers[it.slug] }
@@ -252,19 +257,61 @@ object StoreApps {
         } catch (_: java.io.IOException) {}
     }
 
-    suspend fun load() {
-        if (loaded) return
-        val filter = URLEncoder.encode("published = true", "UTF-8")
-        val body = runCatching {
-            http("GET", "$FMC/api/collections/apps/records?filter=$filter&perPage=200&fields=id,collectionId,slug,name,icon,package,summary,description,author,version,abi,source,device,created,updated,downloads,screenshots")
-        }.getOrNull() ?: return
-        byKey = parse(body)
-        loaded = true
-        // ponytail: one 64-byte request per store app, a few dozen at most; a version field with the header's u32 on
-        // the store record would make this one request
-        headers = coroutineScope {
-            all.map { l -> async { l.pkg?.let { runCatching { parseHeader(download(it, 64)) }.getOrNull() }?.let { l.slug to it } } }
-                .awaitAll().filterNotNull().toMap()
+    private fun cacheFile(): java.io.File? = runCatching {
+        java.io.File(appContext.cacheDir, "apps-store.json")
+    }.getOrNull()
+
+    /** Fetches only headers for apps installed on the watch instead of spamming 115 Range requests on startup. */
+    suspend fun loadHeadersFor(pkgs: Collection<String>) {
+        val needed = pkgs.mapNotNull { listing(it) }.distinctBy { it.slug }
+            .filter { it.slug !in headers && it.pkg != null }
+        if (needed.isEmpty()) return
+        val fetched = coroutineScope {
+            needed.map { l ->
+                async {
+                    l.pkg?.let { runCatching { parseHeader(download(it, 64)) }.getOrNull() }
+                        ?.let { l.slug to it }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+        if (fetched.isNotEmpty()) headers = headers + fetched
+    }
+
+    suspend fun load(force: Boolean = false) {
+        if (loading || (loaded && !force && error == null)) return
+        loading = true
+        error = null
+        try {
+            // Instant cold load from disk cache before touching the network.
+            if (!loaded) {
+                val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cacheFile()?.takeIf { it.isFile }?.readText()
+                }
+                if (!cached.isNullOrBlank()) {
+                    runCatching { parse(cached) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                        byKey = it
+                        loaded = true
+                    }
+                }
+            }
+            val filter = URLEncoder.encode("published = true", "UTF-8")
+            val body = http(
+                "GET",
+                "$FMC/api/collections/apps/records?filter=$filter&perPage=200&fields=id,collectionId,slug,name,icon,package,summary,description,author,version,abi,source,device,created,updated,downloads,screenshots"
+            )
+            val parsed = parse(body)
+            byKey = parsed
+            loaded = true
+            error = null
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { cacheFile()?.writeText(body) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (byKey.isEmpty()) error = e.message ?: str(R.string.store_load_failed)
+        } finally {
+            loading = false
         }
     }
 
@@ -436,8 +483,8 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
             .all { androidx.core.content.ContextCompat.checkSelfPermission(context, it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
         if (bt && model.phase == Phase.Idle) model.check()
     }
-    // saveable: an app page replaces this screen in the nav, and Back must come to the same Store/Installed tab
-    var showAll by rememberSaveable { mutableStateOf(AppsDemo.store) }
+    // Default to Store so users immediately see all FMC watch apps even before installing App Loader.
+    var showAll by rememberSaveable { mutableStateOf(true) }
     var editing by remember { mutableStateOf(false) }
     // kept like the tab: Back from an app comes to the same search and filter
     var query by rememberSaveable { mutableStateOf("") }
@@ -454,10 +501,13 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
     // which of the installed apps have a settings page: their rows get the gear
     val installed = WatchApp.all(loader, grants).filter { it.slot != null }.map { it.name }
     LaunchedEffect(StoreApps.loaded, installed) {
-        if (StoreApps.loaded) installed.forEach { launch { StoreApps.loadSettingsPage(it) } }
+        if (StoreApps.loaded && installed.isNotEmpty()) {
+            launch { StoreApps.loadHeadersFor(installed) }
+            installed.forEach { launch { StoreApps.loadSettingsPage(it) } }
+        }
     }
     // first load: placeholder rows; a refresh keeps the rows it has
-    val loading = all.isEmpty() && if (showAll) !StoreApps.loaded else model.isChecking
+    val loading = all.isEmpty() && if (showAll) (StoreApps.loading || (!StoreApps.loaded && StoreApps.error == null)) else model.isChecking
     val on = AppOrder.sorted(apps.filter { it.slot != null }, order)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { scope.launch { AppUpdates.installFile(context, model, it) } }
@@ -608,9 +658,11 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                 }
             } else if (if (showAll) all.isEmpty() else apps.isEmpty() && query.isNotBlank()) item {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.no_apps), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(if (showAll) stringResource(R.string.store_load_failed) else stringResource(R.string.no_results, query.trim()), color = Fmc.secondary, textAlign = TextAlign.Center)
+                    val msg = if (showAll) (StoreApps.error ?: stringResource(R.string.store_load_failed)) else stringResource(R.string.no_results, query.trim())
+                    Text(msg, color = Fmc.secondary, textAlign = TextAlign.Center)
+                    if (showAll) PrimaryButton("Retry") { scope.launch { StoreApps.load(force = true) } }
                 }
             }
         }

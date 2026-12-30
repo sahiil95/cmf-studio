@@ -11,7 +11,7 @@ android {
     defaultConfig {
         minSdk = 31
         consumerProguardFiles("consumer-rules.pro")
-        buildConfigField("int", "VERSION_CODE", "2")
+        buildConfigField("int", "VERSION_CODE", "3")
     }
 
     compileOptions {

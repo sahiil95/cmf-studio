@@ -175,27 +175,44 @@ fun AccountBackupPopup(
     val busy = actionState is DriveActionState.Busy
 
     CmfPopupDialog(
-        title = if (account == null) stringResource(R.string.account_title) else account!!.displayName,
-        subtitle = account?.email ?: stringResource(R.string.account_sub),
+        title = if (account == null) "Backup & Account" else account!!.displayName,
+        subtitle = account?.email ?: "Optional — Watch & FMC work without sign-in",
         icon = if (account != null) Icons.Outlined.CloudDone else Icons.Outlined.Person,
         iconTint = if (account != null) CmfTertiaryContainer else CmfPrimaryContainer,
         showCloseButton = true,
         onDismissRequest = { if (!busy) onDismiss() }
     ) {
         if (account == null) {
-            Text(
-                text = "Backups stay in your private Google Drive App Data folder — never on third-party servers.",
-                fontFamily = InterFontFamily,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = CmfOnSurfaceVariant
-            )
-            Spacer(Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CmfSurfaceLow)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "No Nothing X login needed",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = CmfOnSurface
+                )
+                Text(
+                    text = "Nothing X account login is proprietary to Nothing. For FMC watch-face likes & cloud sync, use FMC → Watch → Sign in (opens browser). Use Export/Import JSON below for instant offline backups.",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(CmfPillShape)
-                    .background(CmfPrimaryContainer)
+                    .background(CmfSurfaceLow)
+                    .border(1.dp, CmfOutlineVariant.copy(alpha = 0.55f), CmfPillShape)
                     .clickable(enabled = !busy && activity != null) {
                         if (activity == null) return@clickable
                         pendingOp = PendingDriveOp.SIGN_IN_ONLY
@@ -219,10 +236,10 @@ fun AccountBackupPopup(
                             }
                         }
                     }
-                    .padding(vertical = 13.dp),
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(stringResource(R.string.account_sign_in_google), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
+                Text("Google Drive Backup (Optional)", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfOnSurface)
             }
         } else {
             val acc = account!!

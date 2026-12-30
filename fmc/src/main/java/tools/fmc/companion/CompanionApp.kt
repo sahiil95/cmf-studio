@@ -29,6 +29,27 @@ var preferredWatchAddressProvider: (() -> String?)? = null
 @Volatile
 var exclusiveTransferActiveProvider: (() -> Boolean)? = null
 
+/** Snapshot of installed watch faces read by CMF Studio Direct mode. */
+data class DirectWatchfaces(
+    val faceIds: List<Long>,
+    val allIds: List<Long>,
+    val activeIndex: Int,
+    val headerHex: String,
+    val watchName: String?,
+)
+
+/** Optional hook supplying the paired stock auth key from CMF Studio Direct mode. */
+@Volatile
+var stockAuthKeyProvider: (() -> ByteArray?)? = null
+
+/** Optional hook supplying already-read installed watch faces from CMF Studio Direct mode. */
+@Volatile
+var directWatchfacesProvider: (() -> DirectWatchfaces?)? = null
+
+/** Optional hook supplying the connected watch's advertised name from CMF Studio Direct mode. */
+@Volatile
+var directWatchNameProvider: (() -> String?)? = null
+
 /** When embedded inside CMF Studio, standalone FMC Companion self-updates are suppressed. */
 @Volatile
 var embeddedInStudio: Boolean = false

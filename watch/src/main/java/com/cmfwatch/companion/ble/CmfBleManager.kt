@@ -495,6 +495,8 @@ class CmfBleManager private constructor(private val context: Context) {
 
     fun getSavedDeviceMac(): String? = prefs.getString(KEY_MAC, null)
 
+    fun getSavedAuthKey(): ByteArray? = loadAuthKey()
+
     private fun loadAuthKey(): ByteArray? = pairingKeyStorage.load()
 
     private fun savePairing(mac: String, name: String?, authKey: ByteArray) {
@@ -2194,6 +2196,7 @@ class CmfBleManager private constructor(private val context: Context) {
         reportedFaceIds = parsed.ids
         rawListedFaceIds = parsed.rawIds
         activeSlotIndex = parsed.activeIndex
+        lastWatchfaceHeaderHex = payload.take(4).joinToString(" ") { "%02x".format(it) }
         _reportedFaceCount.value = parsed.totalCount
         watchfaceIdListReceived = true
 
@@ -2204,8 +2207,27 @@ class CmfBleManager private constructor(private val context: Context) {
             saveAppendedFaces(reconciled)
         }
 
-        Log.i(TAG, "Watch faces on watch: ${parsed.ids} active=$activeSlotIndex (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }})")
+        Log.i(TAG, "Watch faces on watch: ${parsed.ids} active=$activeSlotIndex (header $lastWatchfaceHeaderHex)")
         publishFaces()
+    }
+
+    @Volatile private var lastWatchfaceHeaderHex: String = ""
+
+    fun getDirectWatchfacesSnapshot(): DirectWatchfacesSnapshot? {
+        val ids = reportedFaceIds
+        if (ids.isEmpty()) return null
+        val all = rawListedFaceIds.ifEmpty { ids }
+        val hdr = lastWatchfaceHeaderHex.ifEmpty {
+            val activeHex = "%02x".format(activeSlotIndex.coerceIn(0, 255))
+            "01 $activeHex 00 00"
+        }
+        return DirectWatchfacesSnapshot(
+            faceIds = ids.map { it.toLong() and 0xFFFFFFFFL },
+            allIds = all.map { it.toLong() and 0xFFFFFFFFL },
+            activeIndex = activeSlotIndex,
+            headerHex = hdr,
+            watchName = _connectedDeviceName.value
+        )
     }
 
     fun refreshKnownFaceNames() {
@@ -2817,3 +2839,11 @@ data class InstalledFace(val id: Int, val name: String, val detail: String, val 
 
 /** Currently active watch face shown in the device showcase. */
 data class ActiveWatchface(val id: Int?, val name: String, val group: String?, val previewPath: String?)
+
+data class DirectWatchfacesSnapshot(
+    val faceIds: List<Long>,
+    val allIds: List<Long>,
+    val activeIndex: Int,
+    val headerHex: String,
+    val watchName: String?
+)

@@ -51,20 +51,20 @@ import tools.fmc.companion.wire.PRO2_FACES_STUB
 @Volatile var lastWatchDevice = "watch_pro_2"
 
 suspend fun readWatch(context: Context, store: SecureStore): LoaderState? {
+    directWatchNameProvider?.invoke()?.let { lastWatchDevice = watchDevice(it) }
+    syncDirectFacesToPrefs(context)
     val link = BleLink(context)
     try {
         return withTimeout(30_000) {
-            link.connect()
+            link.connect(scan = true)
             AppOrder.watch(context, link.watchId)
-            lastWatchDevice = watchDevice(link.watchName)
+            lastWatchDevice = watchDevice(link.watchName ?: directWatchNameProvider?.invoke())
             kLock.withLock {
                 val account = "k-${link.watchId}"
                 val cached = store[account]
                 val (session, secret) = KSession.open(link, cached, register = false)
                 store[account] = secret
                 readLoader(session)?.let { return@withTimeout withFigosApps(session, it.copy(watchId = link.watchId)) }
-                // K changes with a factory reset: a cached one that gets no answer is read again once, and only asked
-                // again when it really changed (FMC Systems' review of the iOS app: no second 2.5 s on stock watches)
                 if (cached == null) return@withTimeout null
                 val (fresh, newSecret) = KSession.open(link, register = false)
                 if (newSecret == cached) return@withTimeout null
@@ -75,6 +75,22 @@ suspend fun readWatch(context: Context, store: SecureStore): LoaderState? {
     } finally {
         link.disconnect()
     }
+}
+
+/** Copies installed watch faces already read by CMF Studio Direct mode into FMC's dials cache. */
+fun syncDirectFacesToPrefs(context: Context): Boolean {
+    val snap = directWatchfacesProvider?.invoke() ?: return false
+    if (snap.faceIds.isEmpty()) return false
+    snap.watchName?.let { lastWatchDevice = watchDevice(it) }
+    val watch3 = isWatch3Pro(snap.watchName)
+    context.getSharedPreferences("dials", Context.MODE_PRIVATE).edit()
+        .putString("faces-on-watch", snap.faceIds.joinToString(","))
+        .putString("faces-on-watch-all", snap.allIds.joinToString(","))
+        .putLong("faces-on-watch-date", System.currentTimeMillis())
+        .putString("faces-on-watch-room", "${snap.faceIds.size},${dialCapacity(watch3)}")
+        .putString("faces-on-watch-header", snap.headerHex)
+        .apply()
+    return true
 }
 
 /**
@@ -224,7 +240,9 @@ internal suspend fun <T> withStockSession(
         }
         val session = StockSession(link)
         try {
-            val saved = store["stock-$watch"]?.let(::hexOrNull) ?: throw UploadError.AuthFailed
+            val saved = store["stock-$watch"]?.let(::hexOrNull)
+                ?: stockAuthKeyProvider?.invoke()?.also { store["stock-$watch"] = it.hex() }
+                ?: throw UploadError.AuthFailed
             session.authenticate(saved)
         } catch (e: Exception) {
             if (!bind || e !is UploadError.AuthFailed && e !is WireError.Timeout) throw e
